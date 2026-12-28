@@ -46,6 +46,25 @@ test.describe('Composite reorder behavior', () => {
 
         expect(errors).toEqual([]);
     });
+
+    test('navigates in document order after moving a wrapper outside Angular', async ({ page }) => {
+        await gotoStory(page, STORY);
+        const root = page.locator('[rdxCompositeRoot]');
+        await root.locator(item('metrics')).evaluate((metrics) => {
+            const overview = metrics.previousElementSibling!;
+            const wrapper = document.createElement('span');
+            wrapper.dataset.testid = 'moved-wrapper';
+            overview.before(wrapper);
+            wrapper.append(overview, metrics);
+        });
+
+        const wrapper = page.getByTestId('moved-wrapper');
+        await wrapper.evaluate((node) => node.parentElement!.append(node));
+        await expect(root.locator('[rdxCompositeItem]')).toHaveText(['Reports', 'Settings', 'Overview', 'Metrics']);
+        await page.locator(item('settings')).focus();
+        await page.keyboard.press('ArrowRight');
+        await expect(wrapper.locator(item('overview'))).toBeFocused();
+    });
 });
 
 test('inherits live provider direction across a Portal into an LTR container', async ({ page }) => {

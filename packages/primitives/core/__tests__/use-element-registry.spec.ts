@@ -1,5 +1,6 @@
 import { Component, computed, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { RdxPortal } from '@radix-ng/primitives/portal';
 import { useElementRegistry } from '../src/composables/use-element-registry';
 
 interface Item {
@@ -7,9 +8,26 @@ interface Item {
     label: string;
 }
 
-@Component({ template: '<div></div>' })
+@Component({ template: '<div></div><output>{{ unrelated() }}</output>' })
 class RegistryHost {
     readonly registry = useElementRegistry<Item>();
+    readonly unrelated = signal(0);
+}
+
+@Component({
+    imports: [RdxPortal],
+    template: `
+        <div #before></div>
+        <button data-local type="button">Local</button>
+        <div #after></div>
+        <section [container]="target() === 'before' ? before : target() === 'after' ? after : null" rdxPortal>
+            <button data-portalled type="button">Portalled</button>
+        </section>
+    `
+})
+class PortalledRegistryHost {
+    readonly registry = useElementRegistry<Item>();
+    readonly target = signal<'before' | 'after' | null>('before');
 }
 
 describe('element registry', () => {
@@ -103,6 +121,49 @@ describe('element registry', () => {
         expect(registry.elements()).toBe(elements);
     });
 
+    it('skips DOM order comparisons during an unrelated render with 500 registered items', async () => {
+        for (let index = 0; index < 500; index++) registry.register(item(String(index)));
+        TestBed.tick();
+        await fixture.whenStable();
+        const elements = registry.elements();
+        expect(elements).toHaveLength(500);
+
+        const compare = vi.spyOn(Node.prototype, 'compareDocumentPosition');
+        try {
+            const sibling = document.createElement('span');
+            container.append(sibling);
+            sibling.remove();
+            fixture.componentInstance.unrelated.set(1);
+            TestBed.tick();
+            expect(fixture.nativeElement.querySelector('output').textContent).toBe('1');
+            expect(registry.elements()).toBe(elements);
+            expect(compare.mock.calls.length).toBe(0);
+        } finally {
+            compare.mockRestore();
+        }
+    });
+
+    it('reconciles order after rendering when the items belong to a document without a Window', async () => {
+        const ownerDocument = document.implementation.createHTMLDocument();
+        const first = item('first'),
+            second = item('second');
+        ownerDocument.body.append(first.element, second.element);
+        expect(ownerDocument.defaultView).toBeNull();
+
+        registry.register(first);
+        registry.register(second);
+        TestBed.tick();
+        await fixture.whenStable();
+        expect(registry.elements()).toEqual([first.element, second.element]);
+
+        ownerDocument.body.prepend(second.element);
+        fixture.componentInstance.unrelated.set(1);
+        TestBed.tick();
+
+        expect(registry.elements()).toEqual([second.element, first.element]);
+        expect(registry.indexOf(first.element)).toBe(1);
+    });
+
     it('observes wrapper moves without re-registration or an Angular render', async () => {
         const first = item('first'),
             second = item('second');
@@ -150,6 +211,32 @@ describe('element registry', () => {
         expect(registry.items()).toEqual([entry]);
     });
 
+    it('observes disconnection of the whole collection and reinsertion at a new destination', async () => {
+        const first = item('first'),
+            second = item('second');
+        const wrapper = document.createElement('section');
+        container.append(wrapper);
+        wrapper.append(first.element, second.element);
+        registry.register(first);
+        registry.register(second);
+        TestBed.tick();
+        await fixture.whenStable();
+        expect(registry.items()).toEqual([first, second]);
+
+        wrapper.remove();
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(registry.items()).toEqual([]);
+
+        const destination = document.createElement('div');
+        fixture.nativeElement.append(destination);
+        destination.append(wrapper);
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(registry.items()).toEqual([first, second]);
+        wrapper.prepend(second.element);
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(registry.items()).toEqual([second, first]);
+    });
+
     it('clears registrations on owner disposal and ignores late cleanups', () => {
         const entry = item('only');
         const remove = registry.register(entry);
@@ -160,4 +247,33 @@ describe('element registry', () => {
         registry.register(entry);
         expect(registry.items()).toEqual([]);
     });
+});
+
+it('updates the order in the render that retargets a Portal without re-registering its item', async () => {
+    const fixture = TestBed.createComponent(PortalledRegistryHost);
+    const { registry, target } = fixture.componentInstance;
+    TestBed.tick();
+    await fixture.whenStable();
+
+    const local = fixture.nativeElement.querySelector('[data-local]') as HTMLButtonElement;
+    const portalled = fixture.nativeElement.querySelector('[data-portalled]') as HTMLButtonElement;
+    registry.register({ element: local, label: 'local' });
+    registry.register({ element: portalled, label: 'portalled' });
+    TestBed.tick();
+    expect(registry.elements()).toEqual([portalled, local]);
+
+    target.set('after');
+    TestBed.tick();
+    expect(registry.elements()).toEqual([local, portalled]);
+    expect(registry.indexOf(portalled)).toBe(1);
+
+    target.set(null);
+    TestBed.tick();
+    expect(registry.elements()).toEqual([local]);
+    expect(registry.indexOf(portalled)).toBe(-1);
+
+    target.set('before');
+    TestBed.tick();
+    expect(registry.elements()).toEqual([portalled, local]);
+    expect(registry.indexOf(portalled)).toBe(0);
 });

@@ -9,7 +9,8 @@ import {
     signal,
     untracked
 } from '@angular/core';
-import { compareNodeDocumentPosition, getAdjacentNodeRoots, sortByDocumentPosition } from '../dom/element-order';
+import { compareNodeDocumentPosition, sortByDocumentPosition } from '../dom/element-order';
+import { isShadowRoot } from '../dom/guards';
 
 export interface RdxElementRegistryItem {
     readonly element: HTMLElement;
@@ -38,13 +39,14 @@ export function useElementRegistry<T extends RdxElementRegistryItem>(
     options: { injector?: Injector } = {}
 ): RdxElementRegistry<T> {
     const injector = options.injector ?? inject(Injector);
-    const registrations = new Map<HTMLElement, { owner: T; item: T; token: object }>();
+    const registrations = new Map<Node, { owner: T; item: T; token: object }>();
     const membership = signal(0);
     const order = signal(0);
     const payload = signal(0);
     let destroyed = false;
     let observer: MutationObserver | undefined;
-    let roots = new Set<Node>();
+    let roots = new Map<Node, boolean>();
+    let detached: HTMLElement[] = [];
 
     const elements = computed(
         () => {
@@ -66,20 +68,41 @@ export function useElementRegistry<T extends RdxElementRegistryItem>(
     );
     const indices = computed(() => new Map(elements().map((element, index) => [element, index])));
 
-    const observe = (nodes: readonly HTMLElement[]) => {
-        const nextRoots = new Set<Node>(getAdjacentNodeRoots(nodes));
-        // Parent observation also handles one item and disconnection/reconnection, where there is
-        // no adjacent pair. The common ancestors additionally detect moving whole wrapper groups.
-        for (const element of registrations.keys()) if (element.parentNode) nextRoots.add(element.parentNode);
-        if (!nextRoots.size && registrations.size) return;
-        if (nextRoots.size === roots.size && [...nextRoots].every((root) => roots.has(root))) return;
-        observer?.disconnect();
+    const observe = () => {
+        if (!observer) {
+            for (const { item } of registrations.values()) {
+                const Observer = item.element.ownerDocument.defaultView?.MutationObserver;
+                if (!Observer) continue;
+                observer = new Observer((records) => untracked(() => applyMutations(records)));
+                break;
+            }
+            if (!observer) return;
+        }
+
+        const nextRoots = new Map<Node, boolean>();
+        detached = [];
+        for (const { item } of registrations.values()) {
+            const element = item.element;
+            // Watch the path to the document so removing a whole wrapper (including a Portal
+            // host or a shadow host) is visible even when the item's immediate parent stays put.
+            let parent = element.parentNode;
+            while (parent && !nextRoots.has(parent)) {
+                nextRoots.set(parent, false);
+                parent = isShadowRoot(parent) ? parent.host : parent.parentNode;
+            }
+            if (!element.isConnected) {
+                detached.push(element);
+                // A detached view can be reinserted into a new container. Watch the document
+                // subtree only while there are registrations awaiting reconnection.
+                nextRoots.set(element.ownerDocument, true);
+            }
+        }
+        if (nextRoots.size === roots.size && [...nextRoots].every(([node, subtree]) => roots.get(node) === subtree))
+            return;
+
+        observer.disconnect();
         roots = nextRoots;
-        if (!roots.size) return;
-        const Observer = registrations.keys().next().value?.ownerDocument.defaultView?.MutationObserver;
-        if (!Observer) return;
-        observer = new Observer(() => untracked(refresh));
-        for (const root of roots) observer.observe(root, { childList: true });
+        for (const [node, subtree] of roots) observer.observe(node, { childList: true, subtree });
     };
 
     const refresh = () => {
@@ -95,8 +118,27 @@ export function useElementRegistry<T extends RdxElementRegistryItem>(
             )
         )
             order.update((value) => value + 1);
-        observe(untracked(elements));
+        observe();
     };
+
+    function applyMutations(records: readonly MutationRecord[]): void {
+        if (detached.some((element) => element.isConnected)) {
+            refresh();
+            return;
+        }
+        for (const { removedNodes } of records) {
+            for (let index = 0; index < removedNodes.length; index += 1) {
+                const node = removedNodes[index];
+                // Each connected move removes the item or an ancestor from its old parent.
+                // Ignore unrelated child-list changes, including siblings added to the body.
+                if (roots.has(node) || registrations.has(node)) {
+                    refresh();
+                    return;
+                }
+            }
+        }
+    }
+
     // Start/re-scope observation even when no template consumes the collection snapshot.
     effect(
         () => {
@@ -105,13 +147,21 @@ export function useElementRegistry<T extends RdxElementRegistryItem>(
         },
         { injector }
     );
-    // Tracked @for can move native nodes without recreating the registering directive. Read after
-    // Angular renders, before another interaction; the observer covers external moves as well.
-    afterEveryRender(() => untracked(refresh), { injector });
+    // Drain queued records after Angular's DOM writes so a track-by move or Portal
+    // relocation is visible to an interaction in the same task as the render.
+    afterEveryRender(
+        () =>
+            untracked(() => {
+                if (observer) applyMutations(observer.takeRecords());
+                else if (registrations.size) refresh();
+            }),
+        { injector }
+    );
     injector.get(DestroyRef).onDestroy(() => {
         destroyed = true;
         observer?.disconnect();
         roots.clear();
+        detached = [];
         registrations.clear();
         membership.update((value) => value + 1);
     });

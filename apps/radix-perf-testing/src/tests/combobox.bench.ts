@@ -24,6 +24,7 @@ const COUNTS = [50, 500, 2000];
     standalone: true,
     imports: [RdxComboboxRoot, RdxComboboxInput, RdxComboboxList, RdxComboboxGroup, RdxComboboxItem],
     template: `
+        <span>{{ unrelated() }}</span>
         <div rdxComboboxRoot>
             <input rdxComboboxInput aria-label="Options" />
             <div rdxComboboxList>
@@ -38,6 +39,7 @@ const COUNTS = [50, 500, 2000];
 })
 class ComboboxListBench {
     readonly options = signal<string[]>([]);
+    readonly unrelated = signal(0);
 
     setCount(count: number): void {
         this.options.set(Array.from({ length: count }, (_, index) => `Option ${index}`));
@@ -109,6 +111,16 @@ describe('Combobox', () => {
             expect(result.duration.median).toBeGreaterThan(0);
         });
     }
+
+    it('renders a sibling without changing 500 items', async () => {
+        const result = await benchmark<ComboboxListBench>('Combobox sibling render (500 items)', () => ({
+            component: ComboboxListBench,
+            prepare: (instance) => instance.setCount(500),
+            interact: (instance) => instance.unrelated.set(1)
+        }));
+        rows.push(result);
+        expect(result.renders).toBe(1);
+    });
 
     it('types a common prefix while all 500 items stay mounted', async () => {
         const result = await benchmark<ComboboxTypingBench>(
