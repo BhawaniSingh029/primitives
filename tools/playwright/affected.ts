@@ -132,6 +132,8 @@ export function selectChecks(input: {
             input.specs.filter((name) => affected.has(name)).forEach((name) => specs.add(name));
             continue;
         }
+        // The Benchmark workflow owns these paths.
+        if (file.startsWith('apps/radix-perf-testing/') || file.startsWith('tools/scripts/benchmark/')) continue;
         if (file.startsWith('.github/workflows/') && file !== '.github/workflows/ci.yml') continue;
         // Shared engine/config/build/tooling changes and unknown paths fail closed to full coverage.
         full = true;

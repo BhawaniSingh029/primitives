@@ -50,6 +50,33 @@ test('Menu changes include both dependent families, submenu checks and shared co
 test('Popper changes follow all transitive consumers', () => {
     assert.deepEqual(plan(['packages/primitives/popper/src/popper-root.ts']).suites, suites);
 });
+test('benchmark-only paths do not select parity or browser regressions', () => {
+    for (const file of [
+        'apps/radix-perf-testing/src/tests/composite.bench.ts',
+        'apps/radix-perf-testing/vite.config.mts',
+        'tools/scripts/benchmark/compare.mjs'
+    ]) {
+        const result = plan([file]);
+        assert.equal(result.full, false, file);
+        assert.deepEqual(result.comparisons, [], file);
+        assert.equal(result.browser, false, file);
+    }
+});
+test('benchmark edits preserve primitive coverage and explicit full runs', () => {
+    const benchmark = 'apps/radix-perf-testing/src/tests/composite.bench.ts';
+    const result = plan([benchmark, 'packages/primitives/composite/src/composite-root.ts'], {
+        families: new Map([['combobox', new Set(['composite'])]]),
+        suites: ['combobox', 'menu'],
+        specs: [spec('composite'), spec('combobox'), spec('menu')]
+    });
+    assert.equal(result.full, false);
+    assert.deepEqual(result.suites, ['combobox']);
+    assert.deepEqual(result.floating, [spec('combobox'), spec('composite')]);
+
+    const full = plan([benchmark], { full: true });
+    assert.deepEqual(full.suites, suites);
+    assert.deepEqual(full.floating, [...specs].sort());
+});
 test('core, configuration, unknown changes and explicit full mode fail closed', () => {
     for (const file of [
         'packages/primitives/core/src/dom/document.ts',

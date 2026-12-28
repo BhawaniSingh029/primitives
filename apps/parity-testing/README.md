@@ -129,6 +129,8 @@ It reads actual primitive imports, including story composition, and follows reve
 a Menubar edit selects Menubar; a Menu edit also selects its consumers. Browser helper edits select
 their importing specs. Documentation, generated skills, unit-only edits and screenshot baselines do
 not launch browser comparisons. MDX changes also select docs navigation checks.
+Changes confined to the performance app or its reporting scripts run through the
+[Benchmark workflow](../../.github/workflows/benchmark.yml) on pull requests.
 
 Shared core, build/configuration or unclassified changes, and unavailable Git history select the
 full existing coverage. This selection does not replace unit, type, lint or visual checks.
