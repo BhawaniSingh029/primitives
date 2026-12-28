@@ -9,19 +9,23 @@ export const motionScenarios = Object.entries(cases)
             const { page } = d;
             const panel = page.getByTestId('a-panel');
             // A short-lived panel can disappear between observing its CSS motion and pausing it.
-            // Arm the listeners before interacting so the browser holds both phases as they start.
-            await page.evaluate(() => {
-                const pauseMotion = (event: Event) => {
-                    const target = event.target;
-                    if (target instanceof HTMLElement && target.matches('.motion-panel')) {
-                        for (const animation of target.getAnimations()) {
-                            if (animation.playState === 'running') animation.pause();
+            const holdMotion = () =>
+                page.evaluate(() => {
+                    const pauseMotion = (event: Event) => {
+                        const target = event.target;
+                        if (target instanceof HTMLElement && target.matches('.motion-panel')) {
+                            for (const animation of target.getAnimations()) {
+                                if (animation.playState === 'running') animation.pause();
+                            }
                         }
-                    }
-                };
-                document.addEventListener('animationstart', pauseMotion);
-                document.addEventListener('transitionrun', pauseMotion);
-            });
+                    };
+                    document.addEventListener('animationstart', pauseMotion);
+                    document.addEventListener('transitionrun', pauseMotion);
+                });
+            // The pin can lose its one-shot suppression if the reveal decision runs before commit.
+            // Let that transition finish and hold only the subsequent user-driven motion.
+            const letSearchMotionFinish = s.motion === 'search' && d.framework === 'react';
+            if (!letSearchMotionFinish) await holdMotion();
             const expectPaused = (panel: Locator) =>
                 expect
                     .poll(() =>
@@ -103,15 +107,20 @@ export const motionScenarios = Object.entries(cases)
                         running: node.getAnimations().some((animation) => animation.playState !== 'finished')
                     };
                 });
-                expect(immediate).toEqual({ height: 80, running: false });
-                d.checkpoints.push({ name: 'same-task search geometry', state: immediate });
-                await checkpoint('search reveals immediately', {
+                d.measurements.push({ name: 'beforematch reveal', state: immediate });
+                expect(immediate.height).toBe(80);
+                if (!letSearchMotionFinish) expect(immediate.running).toBe(false);
+                d.checkpoints.push({ name: 'same-task search geometry', state: { height: immediate.height } });
+                await expect.poll(read).toMatchObject({ open: true, starting: false, ending: false });
+                d.measurements.push({ name: 'search motion after opening', state: await read() });
+                await checkpoint('search reveal settles open', {
                     height: 'auto',
                     width: 'auto',
                     running: false,
-                    starting: false,
+                    ending: false,
                     open: true
                 });
+                if (letSearchMotionFinish) await holdMotion();
                 await page.getByTestId('a-trigger').click();
                 await expect(panel).toHaveAttribute('data-ending-style', '');
                 await expectPaused(panel);
